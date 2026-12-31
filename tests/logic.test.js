@@ -40,6 +40,11 @@ test('candidates: 제외 기간과 카테고리 필터', async (t) => {
     assert.equal(await names({ skipDays: 7 }, '2027-01-07'), 'AB');
   });
   await t.test('제외를 끄면 모두 나온다', async () => assert.equal(await names({ skipOn: false }, '2026-12-30'), 'AB'));
+  await t.test('띄어쓰기와 대소문자만 다르면 같은 메뉴로 본다', async () => {
+    const menus = [{ name: '김치 찌개', cat: '한식' }, { name: 'bbq 치킨', cat: '기타' }];
+    const history = [{ name: '김치찌개', date: '2026-12-30' }, { name: 'BBQ치킨', date: '2026-12-30' }];
+    assert.equal(await names({ menus, history }, '2026-12-31'), '');
+  });
   await t.test('필터와 제외를 함께 적용한다', async () => {
     assert.equal(await names({ filters: ['한식'] }, '2026-12-31'), '');
     assert.equal(await names({ filters: ['일식'] }, '2026-12-31'), 'B');

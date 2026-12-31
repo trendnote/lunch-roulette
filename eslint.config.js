@@ -12,8 +12,8 @@ const inlineScripts = {
 // 테스트가 page.evaluate 안에서 쓰는 index.html의 전역 이름
 const appGlobals = [
   '$', 'CATS', 'STORAGE_KEY', 'candidates', 'cleanState', 'dateKey', 'daysBetween', 'defaultState',
-  'indexAtPointer', 'parseNames', 'pick', 'render', 'saveState', 'sliceUnderPointer', 'spinning',
-  'state', 'targetRotation', 'todayKey', 'wheelItems',
+  'indexAtPointer', 'parseNames', 'pick', 'render', 'saveState', 'setRotation', 'sliceUnderPointer', 'spinning',
+  'state', 'targetRotation', 'todayKey', 'update', 'wheelItems',
 ];
 
 export default [
@@ -31,8 +31,6 @@ export default [
     processor: inlineScripts,
     languageOptions: { sourceType: 'script', globals: globals.browser },
     rules: {
-      'prefer-const': 'off', // 테스트가 state를 바꿔 끼울 수 있게 let으로 둔다.
-      'no-unused-vars': ['error', { varsIgnorePattern: '^indexAtPointer$' }], // 테스트에서만 쓰는 함수
       'no-restricted-properties': ['error',
         { property: 'toISOString', message: 'UTC 기준이라 한국 오전에 날짜가 하루 밀립니다. dateKey()를 쓰세요.' },
         { property: 'innerHTML', message: '사용자 입력이 HTML로 실행될 수 있습니다. textContent를 쓰세요.' },

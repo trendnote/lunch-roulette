@@ -12,9 +12,11 @@ export function launch() {
   });
 }
 
-// 매번 새 컨텍스트로 열어 localStorage가 섞이지 않게 한다.
-export async function openApp(browser, { width = 1280, height = 900, dark = false, motion = false } = {}) {
-  const context = await browser.createBrowserContext();
+// 매번 새 컨텍스트로 열어 localStorage가 섞이지 않게 한다. 같은 context를 넘기면 탭을 하나 더 연다.
+// init은 앱이 시작되기 전에 페이지에서 실행할 함수다.
+export async function openApp(browser, options = {}) {
+  const { width = 1280, height = 900, dark = false, motion = false, init } = options;
+  const context = options.context ?? await browser.createBrowserContext();
   const page = await context.newPage();
   const errors = [];
   const requests = [];
@@ -32,6 +34,7 @@ export async function openApp(browser, { width = 1280, height = 900, dark = fals
     { name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' },
     { name: 'prefers-reduced-motion', value: motion ? 'no-preference' : 'reduce' },
   ]);
+  if (init) await page.evaluateOnNewDocument(init);
   await page.goto(APP_URL, { waitUntil: 'load' });
-  return { page, errors, requests };
+  return { page, context, errors, requests };
 }

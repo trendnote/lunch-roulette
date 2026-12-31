@@ -199,6 +199,7 @@
     background: #2a1410; color: #fff; border: 1px solid #a8705a;
   }
   #toast[hidden] { display: none; }
+  #toast :focus-visible { outline-color: #fff; }
   #toast button { flex: none; padding: 0 14px; border: 0; background: #ffcf2e; color: #2a1410; font-weight: 700; }
 
   @media (min-width: 700px) {
@@ -291,7 +292,7 @@
         <div id="groups"></div>
       </div>
       <div>
-        <h2>먹은 기록</h2>
+        <h2 id="logTitle" tabindex="-1">먹은 기록</h2>
         <p class="note" id="logNote"></p>
         <ul class="log" id="log"></ul>
       </div>
@@ -301,7 +302,7 @@
 
 <div id="toast" role="status" hidden>
   <span id="toastText"></span>
-  <button id="undo" type="button">되돌리기</button>
+  <button id="undo" type="button" aria-keyshortcuts="Control+Z Meta+Z">되돌리기</button>
 </div>
 
 <script>
@@ -310,6 +311,8 @@
 /* ==================== 설정 ==================== */
 const STORAGE_KEY = 'lunch-roulette-v1';
 const SPIN_MS = 4200;
+const TOAST_MS = 7000;
+const DAY_CHECK_MS = 30000;
 const MAX_NAME = 20;
 const SKIP_DAYS = [3, 5, 7];
 const CATS = ['한식', '일식', '양식', '중식', '기타'];
@@ -331,6 +334,10 @@ const SAMPLE_MENUS = {
 /* ==================== 계산 (화면과 무관한 순수 함수) ==================== */
 const mod = (n, m) => ((n % m) + m) % m;
 
+// 띄어쓰기와 대소문자만 다르면 같은 메뉴로 본다.
+const sameKey = (name) => name.replace(/\s/g, '').toLowerCase();
+const isSame = (a, b) => sameKey(a) === sameKey(b);
+
 // 로컬 시간 기준 YYYY-MM-DD. toISOString은 UTC라 한국 오전에 하루가 밀린다.
 function dateKey(d) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -348,7 +355,7 @@ function daysBetween(from, to) {
 // 마지막으로 먹은 지 며칠 지났는지. 먹은 적이 없으면 null.
 function daysSinceEaten(state, name, today) {
   const days = state.history
-    .filter((h) => h.name === name)
+    .filter((h) => isSame(h.name, name))
     .map((h) => daysBetween(h.date, today))
     .filter((d) => d >= 0);
   return days.length ? Math.min(...days) : null;
@@ -386,8 +393,7 @@ function indexAtPointer(rotation, count) {
   return Math.floor(mod(-rotation, 360) / (360 / count));
 }
 
-// "김밥, 떡볶이"를 나누고 중복과 너무 긴 이름을 걸러낸다. 띄어쓰기만 다르면 같은 메뉴로 본다.
-const sameKey = (name) => name.replace(/\s/g, '').toLowerCase();
+// "김밥, 떡볶이"를 나누고 중복과 너무 긴 이름을 걸러낸다.
 function parseNames(text, existingNames) {
   const seen = new Set(existingNames.map(sameKey));
   const result = { added: [], duplicated: [], tooLong: [] };
@@ -454,12 +460,25 @@ function saveState() {
   }
 }
 
+// 다른 탭에서 저장한 내용을 가져온다. 그러지 않으면 이 탭의 예전 상태로 덮어쓰게 된다.
+function syncState() {
+  if (!canSave) return; // 저장이 막힌 브라우저에서는 이 탭의 상태가 유일한 데이터다.
+  try {
+    if (localStorage.getItem(STORAGE_KEY) === null) return;
+  } catch {
+    return;
+  }
+  state = loadState();
+}
+
 let state = loadState();
 let pick = null;        // 룰렛이 고른 메뉴. "이걸로 먹을래요"를 누르기 전까지는 기록하지 않는다.
 let spinning = false;
 let rotation = 0;
 let wheelItems = [];
 let wheelKey = null;
+let shownDay = null;    // 화면에 그려진 날짜
+let syncLater = false;  // 도는 동안 다른 탭이 저장했는지
 
 function update(change) {
   change(state);
@@ -492,6 +511,9 @@ function dateText(key) {
   const weekday = '일월화수목금토'[new Date(y, m - 1, d).getDay()];
   return `${m}월 ${d}일 (${weekday})`;
 }
+
+const menuLabel = (menu) => `${menu.name} 삭제`;
+const recordLabel = (record) => `${dateText(record.date)} ${record.name} 기록 삭제`;
 
 function setRotation(deg, ms = 0) {
   rotation = deg;
@@ -539,21 +561,24 @@ function drawSlice(menu, i, count) {
   return g;
 }
 
-function renderWheel(items) {
+// shownName: 식권에 적힌 메뉴. 룰렛에 있으면 항상 젓가락 아래에 두고 강조한다.
+function renderWheel(items, shownName) {
   const key = JSON.stringify(items);
-  if (key === wheelKey) return;
-  wheelKey = key;
-  wheelItems = items;
-  $('wheel').replaceChildren(...items.map((m, i) => drawSlice(m, i, items.length)));
+  const redrawn = key !== wheelKey;
+  if (redrawn) {
+    wheelKey = key;
+    wheelItems = items;
+    $('wheel').replaceChildren(...items.map((m, i) => drawSlice(m, i, items.length)));
+  }
 
-  // 칸이 바뀌어도 이미 나온 결과는 계속 젓가락 아래에 둔다.
-  const picked = pick ? items.findIndex((m) => m.name === pick.name) : -1;
-  if (picked >= 0) setRotation(targetRotation(picked, items.length, 0, 0, 0));
-  highlight(picked);
+  const shown = shownName && !spinning ? items.findIndex((m) => isSame(m.name, shownName)) : -1;
+  if (shown >= 0 && (redrawn || indexAtPointer(rotation, items.length) !== shown)) {
+    setRotation(targetRotation(shown, items.length, 0, 0, 0));
+  }
+  highlight(shown);
 }
 
-function renderTicket(today) {
-  const decided = state.history.find((h) => h.date === today);
+function renderTicket(decided) {
   let title = '점심 식권', name, hint, quiet = false;
 
   if (spinning) {
@@ -591,8 +616,23 @@ function renderOptions() {
   $('skipDays').disabled = !state.skipOn;
 }
 
+const deleteButton = (box, label) =>
+  [...box.querySelectorAll('.x')].find((b) => b.getAttribute('aria-label') === label);
+
+// 목록을 다시 그려도 키보드 위치를 잃지 않게 한다. 지워진 항목이면 그 자리에 온 항목으로,
+// 남은 항목이 없으면 fallback으로 포커스를 옮긴다.
+function replaceList(box, nodes, fallback) {
+  const focusedAt = [...box.querySelectorAll('.x')].indexOf(document.activeElement);
+  const label = document.activeElement?.getAttribute('aria-label');
+  box.replaceChildren(...nodes);
+  if (focusedAt < 0) return;
+  const buttons = box.querySelectorAll('.x');
+  const next = deleteButton(box, label) ?? buttons[Math.min(focusedAt, buttons.length - 1)] ?? fallback;
+  next.focus();
+}
+
 function renderMenus(today) {
-  $('groups').replaceChildren(...CATS.map((cat) => {
+  replaceList($('groups'), CATS.map((cat) => {
     const menus = state.menus.filter((m) => m.cat === cat);
     const list = el('ul', { className: 'chips' }, ...menus.map((menu) => {
       const li = el('li', {}, el('span', { className: 'name', textContent: menu.name }));
@@ -601,7 +641,7 @@ function renderMenus(today) {
         li.append(el('small', { textContent: agoText(daysSinceEaten(state, menu.name, today)) }));
       }
       const x = el('button', { type: 'button', className: 'x', textContent: '×', onclick: () => removeMenu(menu) });
-      x.setAttribute('aria-label', `${menu.name} 삭제`);
+      x.setAttribute('aria-label', menuLabel(menu));
       li.append(x);
       return li;
     }));
@@ -609,7 +649,7 @@ function renderMenus(today) {
       el('h3', { textContent: `${cat} ${menus.length}개` }), list);
     group.style.setProperty('--c', CAT_COLORS[cat].bg);
     return group;
-  }));
+  }), $('addName'));
 }
 
 function renderLog(today) {
@@ -617,21 +657,23 @@ function renderLog(today) {
   $('logNote').textContent = !canSave ? '이 브라우저에서는 저장이 막혀 있어 창을 닫으면 사라져요.'
     : sorted.length ? '이 브라우저에만 저장돼요.'
     : '아직 기록이 없어요. 룰렛 결과에서 "이걸로 먹을래요"를 누르면 여기에 남아요.';
-  $('log').replaceChildren(...sorted.map((record) => {
+  replaceList($('log'), sorted.map((record) => {
     const x = el('button', { type: 'button', className: 'x', textContent: '×', onclick: () => removeRecord(record) });
-    x.setAttribute('aria-label', `${dateText(record.date)} ${record.name} 기록 삭제`);
+    x.setAttribute('aria-label', recordLabel(record));
     return el('li', {},
       el('time', { dateTime: record.date, textContent: record.date === today ? '오늘' : dateText(record.date) }),
       el('b', { textContent: record.name }), x);
-  }));
+  }), $('logTitle'));
 }
 
 function render() {
   const today = todayKey();
+  shownDay = today;
   const items = spread(candidates(state, today));
   if (pick && !items.some((m) => m.name === pick.name)) pick = null;
+  const decided = state.history.find((h) => h.date === today);
 
-  renderWheel(items);
+  renderWheel(items, pick?.name ?? decided?.name);
   const skipped = state.menus.filter(
     (m) => state.filters.includes(m.cat) && isSkipped(state, m.name, today)).length;
   $('summary').textContent = `후보 ${items.length}개` + (skipped ? `, 최근 먹은 메뉴 ${skipped}개 제외 중` : '');
@@ -639,7 +681,7 @@ function render() {
   $('empty').hidden = items.length > 0;
   $('spin').setAttribute('aria-disabled', spinning || !items.length);
 
-  renderTicket(today);
+  renderTicket(decided);
   renderOptions();
   renderMenus(today);
   renderLog(today);
@@ -654,18 +696,20 @@ function spin() {
   if (spinning) return;
   const fromTicket = $('ticket').contains(document.activeElement);
   pick = null;
+  spinning = true;
   render(); // 창을 켜둔 채 날짜가 바뀌었을 수 있어 후보를 다시 계산한다.
-  if (!wheelItems.length) return;
+  if (!wheelItems.length) {
+    spinning = false;
+    render();
+    return;
+  }
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const ms = reduced ? 0 : SPIN_MS;
   const index = Math.floor(Math.random() * wheelItems.length);
   const offset = (Math.random() - 0.5) * 0.7;
 
-  spinning = true;
   setLocked(true);
-  highlight(-1);
-  render();
   $('plate').scrollIntoView({ block: 'nearest' });
   $('wheel').getBoundingClientRect(); // 회전 시작 위치를 확정한다.
   setRotation(targetRotation(index, wheelItems.length, mod(rotation, 360), offset), ms);
@@ -674,12 +718,13 @@ function spin() {
     spinning = false;
     pick = wheelItems[index];
     setRotation(mod(rotation, 360));
-    highlight(index);
     setLocked(false);
-    render();
-    $('live').textContent = `룰렛 결과: ${pick.name}, ${pick.cat}`;
+    if (syncLater) syncState();
+    syncLater = false;
+    render(); // 그사이 다른 탭에서 이 메뉴를 지웠다면 pick이 비워진다.
+    $('live').textContent = pick ? `룰렛 결과: ${pick.name}, ${pick.cat}` : '메뉴가 바뀌었어요. 다시 돌려주세요.';
     $('ticket').scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
-    if (fromTicket) $('eat').focus({ preventScroll: true });
+    if (fromTicket) (pick ? $('eat') : $('spin')).focus({ preventScroll: true });
   }, ms + 60);
 }
 
@@ -694,12 +739,16 @@ function eat() {
     s.history.push({ name, date: today });
   });
   $('live').textContent = `오늘 점심 확정: ${name}`;
-  $('again').focus({ preventScroll: true });
+  // 남은 후보가 없으면 "다시 돌리기"가 숨겨진다.
+  ($('again').hidden ? $('spin') : $('again')).focus({ preventScroll: true });
   if (before && before.name !== name) {
-    showToast(`오늘 기록 변경: ${before.name} → ${name}`, () => update((s) => {
-      s.history = s.history.filter((h) => h.date !== today);
-      s.history.push(before);
-    }));
+    showToast(`오늘 기록 변경: ${before.name} → ${name}`, () => {
+      update((s) => {
+        s.history = s.history.filter((h) => h.date !== today);
+        s.history.push(before);
+      });
+      return $('again');
+    });
   }
 }
 
@@ -707,16 +756,22 @@ function removeMenu(menu) {
   const index = state.menus.indexOf(menu);
   if (index < 0) return;
   update((s) => s.menus.splice(index, 1));
-  showToast(`${menu.name} 삭제됨`, () => update((s) => {
-    if (!s.menus.some((m) => sameKey(m.name) === sameKey(menu.name))) s.menus.splice(index, 0, menu);
-  }));
+  showToast(`${menu.name} 삭제됨`, () => {
+    update((s) => {
+      if (!s.menus.some((m) => isSame(m.name, menu.name))) s.menus.splice(index, 0, menu);
+    });
+    return deleteButton($('groups'), menuLabel(menu));
+  });
 }
 
 function removeRecord(record) {
   update((s) => { s.history = s.history.filter((h) => h !== record); });
-  showToast(`${record.name} 기록 삭제됨`, () => update((s) => {
-    if (!s.history.some((h) => h.date === record.date)) s.history.push(record);
-  }));
+  showToast(`${record.name} 기록 삭제됨`, () => {
+    update((s) => {
+      if (!s.history.some((h) => h.date === record.date)) s.history.push(record);
+    });
+    return deleteButton($('log'), recordLabel(record));
+  });
 }
 
 function addMenus(event) {
@@ -734,12 +789,27 @@ function addMenus(event) {
 }
 
 let toastTimer, undoAction;
+// undo는 되돌린 뒤 포커스를 받을 요소를 돌려준다.
 function showToast(text, undo) {
-  clearTimeout(toastTimer);
   $('toastText').textContent = text;
   undoAction = undo;
   $('toast').hidden = false;
-  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 7000);
+  hideToastLater();
+}
+
+function hideToastLater() {
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    if ($('toast').contains(document.activeElement)) hideToastLater(); // 누르려는 중이면 기다린다.
+    else $('toast').hidden = true;
+  }, TOAST_MS);
+}
+
+function undoLast() {
+  if (spinning || $('toast').hidden) return;
+  $('toast').hidden = true;
+  const target = undoAction();
+  (target && !target.hidden ? target : $('spin')).focus();
 }
 
 /* ==================== 시작 ==================== */
@@ -763,8 +833,29 @@ $('eat').onclick = eat;
 $('skipOn').onchange = (e) => update((s) => { s.skipOn = e.target.checked; });
 $('skipDays').onchange = (e) => update((s) => { s.skipDays = Number(e.target.value); });
 $('addForm').onsubmit = addMenus;
-$('undo').onclick = () => { $('toast').hidden = true; undoAction(); };
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !spinning) render(); });
+$('undo').onclick = undoLast;
+document.addEventListener('keydown', (e) => {
+  // 한글 입력 상태에서는 key가 'ㅋ'일 수 있어 자판 위치(code)도 본다.
+  const isZ = e.key.toLowerCase() === 'z' || e.code === 'KeyZ';
+  const isUndo = (e.ctrlKey || e.metaKey) && !e.shiftKey && isZ;
+  if (!isUndo || $('toast').hidden || e.target === $('addName')) return; // 입력창에서는 글자를 되돌린다.
+  e.preventDefault();
+  undoLast();
+});
+
+// 다른 탭에서 저장했거나 이 탭으로 돌아왔을 때 최신 내용으로 맞춘다. 도는 중이면 끝난 뒤에 한다.
+function refresh() {
+  if (spinning) {
+    syncLater = true;
+    return;
+  }
+  syncState();
+  render();
+}
+window.addEventListener('storage', (e) => { if (e.key === STORAGE_KEY) refresh(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+// 창을 계속 띄워둔 채 자정이 지나는 경우
+setInterval(() => { if (!spinning && todayKey() !== shownDay) refresh(); }, DAY_CHECK_MS);
 
 render();
 </script>

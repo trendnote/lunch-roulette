@@ -35,3 +35,63 @@ test('메뉴 수가 달라도 칸과 결과가 일치하고, 도는 동안 잠�
   }
   assert.deepEqual(errors, []);
 });
+
+test('칸 가장자리에 멈춘 뒤 메뉴를 추가해도 젓가락이 결과를 가리킨다', async () => {
+  const { page } = await openApp(browser);
+  await addPointerProbe(page);
+  const wrong = await page.evaluate(() => {
+    const failed = [];
+    for (let index = 0; index < 20; index++) {
+      for (const offset of [-0.34, 0.34]) {
+        state = defaultState();
+        pick = null;
+        render();
+        pick = wheelItems[index];
+        setRotation(targetRotation(index, wheelItems.length, 0, offset, 0));
+        update((s) => s.menus.push({ name: '김밥', cat: '기타' }));
+        const under = sliceUnderPointer()?.querySelector('text').textContent;
+        if (under !== pick.name) failed.push({ expected: pick.name, under, offset });
+      }
+    }
+    return failed;
+  });
+  assert.deepEqual(wrong, []);
+});
+
+test('제외를 꺼도 룰렛과 식권이 같은 메뉴를 가리킨다', async (t) => {
+  const { page, errors } = await openApp(browser);
+  await addPointerProbe(page);
+  // 원하는 메뉴가 나올 때까지 돌리고 확정한다.
+  const choose = async (name) => {
+    await page.evaluate((n) => {
+      const index = wheelItems.findIndex((m) => m.name === n);
+      Math.random = () => (index + 0.5) / wheelItems.length;
+      $('spin').click();
+    }, name);
+    await waitForResult(page);
+    await page.click('#eat');
+  };
+  const look = () => page.evaluate(() => ({
+    ticket: $('ticketName').textContent,
+    underPointer: sliceUnderPointer().querySelector('text').textContent,
+    bright: [...document.querySelectorAll('#wheel.done .slice.win text')].map((e) => e.textContent),
+  }));
+
+  await page.click('#skipOn');
+  await choose('라멘');
+
+  await t.test('다른 메뉴로 바꿨다가 되돌리면 룰렛도 돌아온다', async () => {
+    await choose('피자');
+    assert.deepEqual(await look(), { ticket: '피자', underPointer: '피자', bright: ['피자'] });
+    await page.click('#undo');
+    assert.deepEqual(await look(), { ticket: '라멘', underPointer: '라멘', bright: ['라멘'] });
+  });
+
+  await t.test('기록을 지우면 강조도 사라진다', async () => {
+    await page.click('#log .x');
+    const { ticket, bright } = await look();
+    assert.deepEqual({ ticket, bright }, { ticket: '아직 못 정했어요', bright: [] });
+    assert.equal(await page.$eval('#wheel', (e) => e.classList.contains('done')), false);
+  });
+  assert.deepEqual(errors, []);
+});
