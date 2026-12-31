@@ -1,0 +1,8 @@
+{
+  "root": true,
+  "extends": ["html-validate:recommended"],
+  "rules": {
+    "empty-heading": "off",
+    "no-redundant-for": "off"
+  }
+}

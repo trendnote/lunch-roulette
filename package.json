@@ -1,0 +1,23 @@
+{
+  "name": "lunch-roulette",
+  "version": "1.0.0",
+  "description": "랜덤 식단 룰렛의 검증 도구. 앱은 index.html 하나이고 설치 없이 열립니다.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.8"
+  },
+  "scripts": {
+    "lint": "eslint . && html-validate index.html",
+    "build": "node scripts/build-check.js",
+    "test": "node --test \"tests/*.test.js\"",
+    "verify": "npm run lint && npm run build && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "html-validate": "^11.30.0",
+    "puppeteer-core": "^26.3.0"
+  }
+}
